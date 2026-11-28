@@ -1,0 +1,54 @@
+name: render-fa-subs
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        description: 'Path to source video in repo'
+        required: true
+        default: 'ep01.mp4'
+      srt:
+        description: 'Path to Persian SRT in repo'
+        required: true
+        default: 'ep01.fa.srt'
+      fontsize:
+        description: 'ASS FontSize (PlayResY=288 based)'
+        required: false
+        default: '20'
+      marginv:
+        description: 'Bottom margin'
+        required: false
+        default: '28'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and register fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig
+          mkdir -p ~/.fonts
+          cp fonts/*.ttf ~/.fonts/
+          fc-cache -f > /dev/null
+          ffmpeg -version | head -1
+
+      - name: Burn Persian subtitles (libass)
+        run: |
+          V="${{ inputs.video }}"
+          ffmpeg -y -i "$V" \
+            -vf "subtitles=${{ inputs.srt }}:fontsdir=fonts:force_style='FontName=Vazirmatn,Bold=-1,FontSize=${{ inputs.fontsize }},PrimaryColour=&H00FFFFFF,OutlineColour=&HC8000000,BackColour=&H80000000,BorderStyle=1,Outline=1.3,Shadow=0.8,Alignment=2,MarginV=${{ inputs.marginv }},WrapStyle=0'" \
+            -c:v libx264 -crf 23 -preset veryfast -c:a copy "out-$V"
+          ls -la "out-$V"
+
+      - name: Upload rendered video
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-${{ inputs.video }}
+          path: out-*.mp4
+          retention-days: 30
+          if-no-files-found: error

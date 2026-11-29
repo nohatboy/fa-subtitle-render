@@ -1,0 +1,41 @@
+name: host-probe
+on:
+  workflow_dispatch:
+    inputs:
+      path:
+        description: 'Probe path on the host (e.g. probe-cdn.php)'
+        required: true
+        default: 'probe-cdn.php'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Solve ifastnet challenge and run probe
+        run: |
+          H="anything.infinityfreeapp.com"
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36"
+          RESP=""
+          for base in "http://$H" "https://$H"; do
+            for i in 1 2 3; do
+              RESP=$(curl -sS --max-time 30 -A "$UA" "$base/" 2>/dev/null) && [ -n "$RESP" ] && echo "base=$base try=$i OK" && break 2
+              echo "base=$base try=$i failed"
+              sleep 3
+            done
+          done
+          if [ -z "$RESP" ]; then echo "ERROR: host unreachable from runner"; exit 1; fi
+          get_hex() { echo "$RESP" | grep -oE 'toNumbers\("[0-9a-f]{32}"\)' | sed -n "${1}p" | grep -oE '[0-9a-f]{32}'; }
+          A=$(get_hex 1); B=$(get_hex 2); C=$(get_hex 3)
+          CK=""
+          if [ -n "$C" ]; then
+            CK=$(printf '%s' "$C" | xxd -r -p | openssl enc -d -aes-128-cbc -nopad -K "$A" -iv "$B" -nosalt 2>/dev/null | xxd -p | tr -d '\n')
+            echo "challenge solved: __test=$CK"
+          else
+            echo "no challenge served — fetching probe directly"
+          fi
+          echo "=== probe output ==="
+          curl -sS --max-time 150 --retry 2 -A "$UA" -H "Cookie: __test=$CK" "http://$H/${{ inputs.path }}" || \
+          curl -sS --max-time 150 --retry 2 -A "$UA" -H "Cookie: __test=$CK" "https://$H/${{ inputs.path }}"

@@ -1,0 +1,131 @@
+name: drama-episode-e2e
+on:
+  workflow_dispatch:
+    inputs:
+      drama_id:
+        description: 'TikTok shortdrama series ID'
+        required: true
+        default: '7650448448873042952'
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig jq
+          mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && fc-cache -f > /dev/null
+          ffmpeg -version | head -1
+
+      - name: 1) Discover episode 1 with EN captions
+        env:
+          API_URL: ${{ secrets.TTK_API_URL }}
+          API_COOKIE: ${{ secrets.TTK_API_COOKIE }}
+          CDN_UA: ${{ secrets.TTK_CDN_UA }}
+          DRAMA: ${{ inputs.drama_id }}
+        run: |
+          python3 scripts/discover.py --url "$API_URL" --cookie "$API_COOKIE" --ua "$CDN_UA" --drama "$DRAMA"
+
+      - name: 2) Download episode video from TikTok CDN
+        env:
+          CDN_COOKIE: ${{ secrets.TTK_CDN_COOKIE }}
+          CDN_UA: ${{ secrets.TTK_CDN_UA }}
+        run: |
+          PLAY=$(jq -r '.play_addr' meta.json)
+          echo "::add-mask::$PLAY"
+          curl -sS --max-time 300 -L -A "$CDN_UA" -H "Cookie: $CDN_COOKIE" \
+            -H "Referer: https://www.tiktok.com/" -H "Origin: https://www.tiktok.com" \
+            "$PLAY" -o episode.mp4
+          python3 -c "
+          b = open('episode.mp4','rb').read()
+          print('bytes:', len(b), '| magic(4-8):', b[4:8].hex() if len(b) > 8 else '-')
+          assert len(b) > 1000000 and b[4:8] == b'ftyp', 'not a valid MP4'
+          print('MP4 OK')
+          "
+
+      - name: 3) Download EN captions (cookieless VTT) and convert to SRT
+        run: |
+          CURL_URL=$(jq -r '.caption_url' meta.json)
+          echo "caption host: $(python3 -c "from urllib.parse import urlparse; print(urlparse('$CURL_URL').hostname)")"
+          curl -sS --max-time 60 "$CURL_URL" -o captions.vtt
+          head -c 120 captions.vtt; echo
+          python3 scripts/vtt2srt.py < captions.vtt > en.srt
+          echo "en.srt lines: $(wc -l < en.srt)"
+
+      - name: 4) Translate EN -> Persian (Deepgram Think-Fast)
+        env:
+          DG_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+          SYS: ${{ secrets.TTK_TRANSLATE_SYSTEM }}
+        run: python3 scripts/translate.py --key "$DG_KEY" --system "$SYS" --input en.srt --output fa.srt
+
+      - name: 5) Burn Persian subtitles
+        run: |
+          ffmpeg -y -i episode.mp4 \
+            -vf "subtitles=fa.srt:fontsdir=fonts:force_style='FontName=Vazirmatn,Bold=-1,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&HC8000000,BackColour=&H80000000,BorderStyle=1,Outline=1.3,Shadow=0.8,Alignment=2,MarginV=28,WrapStyle=0'" \
+            -c:v libx264 -crf 23 -preset veryfast -c:a copy out-episode.mp4
+          ls -la out-episode.mp4
+
+      - name: 6) Upload to R2 (Zernio media) — Instagram-ready hosting
+        env:
+          ZK: ${{ secrets.ZERNIO_API_KEY }}
+        run: |
+          npm install @zernio/node --silent --no-audit --no-fund
+          node scripts/zernio_upload.mjs "$ZK" out-episode.mp4 out-episode.mp4 | tee zernio.txt
+          grep -q "UPLOADED-OK" zernio.txt || (echo "R2 upload failed" && exit 1)
+
+      - name: 7) Deliver to Telegram (private chat of the owner)
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+          CHAT: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          IP=$(curl -sS "https://dns.google/resolve?name=api.telegram.org&type=A" | jq -r '.Answer[0].data')
+          echo "api.telegram.org -> $IP"
+          PUBLICURL=$(grep '^PUBLICURL ' zernio.txt | cut -d' ' -f2)
+          curl -sS --max-time 120 --resolve "api.telegram.org:443:$IP" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            --data-urlencode "chat_id=$CHAT" \
+            --data-urlencode "video=$PUBLICURL" \
+            --data-urlencode "caption=ZCode E2E: episode discovered, translated and rendered fully on GitHub Actions" \
+            --data-urlencode "supports_streaming=true" \
+            "https://api.telegram.org/bot$BOT/sendVideo" | tee tg.json
+          jq -e '.ok' tg.json > /dev/null && echo "TELEGRAM DELIVERY OK" || (cat tg.json && exit 1)
+
+      - name: 8) Channel access check (NO posting)
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+          CHAN: ${{ secrets.TG_CHANNEL_ID }}
+        run: |
+          IP=$(curl -sS "https://dns.google/resolve?name=api.telegram.org&type=A" | jq -r '.Answer[0].data')
+          ME=$(curl -sS --resolve "api.telegram.org:443:$IP" "https://api.telegram.org/bot$BOT/getMe" | jq -r '.result.id')
+          CH=$(curl -sS --resolve "api.telegram.org:443:$IP" "https://api.telegram.org/bot$BOT/getChat?chat_id=$CHAN")
+          if echo "$CH" | jq -e '.ok' > /dev/null 2>&1; then
+            STATUS=$(curl -sS --resolve "api.telegram.org:443:$IP" "https://api.telegram.org/bot$BOT/getChatMember?chat_id=$CHAN&member_id=$ME" | jq -r '.result.status')
+            echo "bot status in channel: $STATUS"
+            echo "channel posting: $([ "$STATUS" = 'administrator' ] && echo 'READY (bot is admin — sendVideo will work)' || echo 'NOT READY — add the bot as admin')"
+          else
+            echo "bot has no access to channel yet — add it as admin to enable channel delivery"
+          fi
+
+      - name: 9) Instagram note (media is on R2 — final createPost held back)
+        run: |
+          echo "R2 media ready for Zernio createPost: $(grep '^PUBLICURL ' zernio.txt | cut -d' ' -f2)"
+          echo "createPost intentionally NOT fired — it would publish live to the ghessehplus account. Run on demand."
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: episode-package
+          path: |
+            out-episode.mp4
+            fa.srt
+            en.srt
+            meta.json
+          retention-days: 30
+          if-no-files-found: error

@@ -1,0 +1,45 @@
+name: tg-edit-demo
+on:
+  workflow_dispatch:
+    inputs:
+      message_id:
+        required: true
+      file_id:
+        description: 'file_id from the same bot'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  edit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: editMessageMedia — swap episode in place
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+          CHAT: ${{ secrets.TG_CHAT_ID }}
+          MID: ${{ inputs.message_id }}
+          FID: ${{ inputs.file_id }}
+        run: |
+          IP=$(curl -sS "https://dns.google/resolve?name=api.telegram.org&type=A" | jq -r '.Answer[0].data')
+          KEYBOARD=$(jq -nc '{
+            inline_keyboard: [
+              [{text: "✅ قسمت ۱", callback_data: "ep:1"},
+               {text: "▶️ قسمت ۲", callback_data: "ep:2"},
+               {text: "قسمت ۳", callback_data: "ep:3"},
+               {text: "قسمت ۴", callback_data: "ep:4"},
+               {text: "قسمت ۵", callback_data: "ep:5"}],
+              [{text: "🔒 قسمت ۱۱+", callback_data: "locked"},
+               {text: "💰 خرید سریال", callback_data: "buy"}]
+            ]
+          }')
+          PAYLOAD=$(jq -n --arg chat "$CHAT" --arg mid "$MID" --arg fid "$FID" --argjson kb "$KEYBOARD" \
+            '{chat_id: $chat, message_id: ($mid | tonumber),
+              media: {type: "video", media: $fid, caption: "▶️ الان داری <b>قسمت ۲</b> می‌بینی — تعویض درجا با editMessageMedia", parse_mode: "HTML"},
+              reply_markup: $kb}')
+          curl -sS --max-time 60 --resolve "api.telegram.org:443:$IP" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "https://api.telegram.org/bot$BOT/editMessageMedia" | tee result.json
+          jq -e '.ok' result.json > /dev/null && echo "EDIT-OK (in-place media swap verified)" || (cat result.json; exit 1)

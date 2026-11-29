@@ -1,0 +1,50 @@
+name: ttk-download-test
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: episode API from runner
+        env:
+          API_URL: ${{ secrets.TTK_API_URL }}
+          API_COOKIE: ${{ secrets.TTK_API_COOKIE }}
+          UA: ${{ secrets.TTK_CDN_UA }}
+          DRAMA: ${{ secrets.TTK_DRAMA }}
+        run: |
+          curl -sS --max-time 45 -A "$UA" -H "Cookie: $API_COOKIE" \
+            -H "Referer: https://www.tiktok.com/shortdrama/episode/$DRAMA/1" \
+            -H "Accept: application/json, text/plain, */*" \
+            "$API_URL" > items.json
+          echo "items: $(jq '.itemList | length' items.json)"
+          echo "ep0 desc: $(jq -r '.itemList[0].desc' items.json | head -c 60)"
+          jq -r '.itemList[0].video.playAddr // .itemList[0].video.downloadAddr // empty' items.json > play.txt
+          if [ -s play.txt ]; then
+            echo "playAddr host: $(python3 -c "from urllib.parse import urlparse; print(urlparse(open('play.txt').read().strip()).hostname)")"
+          else
+            echo "NO playAddr — body: $(head -c 150 items.json)"
+            exit 1
+          fi
+
+      - name: CDN range download from runner
+        env:
+          CDN_COOKIE: ${{ secrets.TTK_CDN_COOKIE }}
+          CDN_UA: ${{ secrets.TTK_CDN_UA }}
+        run: |
+          PLAY=$(cat play.txt)
+          echo "::add-mask::$PLAY"
+          curl -sS --max-time 60 -L -r 0-204799 -A "$CDN_UA" -H "Cookie: $CDN_COOKIE" \
+            -H "Referer: https://www.tiktok.com/" -H "Origin: https://www.tiktok.com" \
+            "$PLAY" -o chunk.bin
+          python3 -c "
+          b = open('chunk.bin','rb').read()
+          print('bytes:', len(b))
+          print('magic(4-8):', b[4:8].hex() if len(b) > 8 else '-')
+          print('final url host: https-only-test')
+          verdict = 'RUNNER-CDN-DOWNLOAD: VERIFIED' if len(b) > 50000 and b[4:8] == b'ftyp' else 'RUNNER-CDN-DOWNLOAD: FAILED'
+          print(verdict)
+          "

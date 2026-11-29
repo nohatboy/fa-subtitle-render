@@ -1,0 +1,45 @@
+name: tg-send-inline
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: 'Fetchable video URL (R2 publicUrl)'
+        required: true
+      caption:
+        description: 'Caption (HTML)'
+        required: false
+        default: '🐎 <b>My Cowboy Billionaire Husband</b> — قسمت ۱ | دوبله فارسی
+هفته‌ای ۳ قسمت جدید 🎬'
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - name: sendVideo with episode inline keyboard
+        env:
+          BOT: ${{ secrets.TG_BOT_TOKEN }}
+          CHAT: ${{ secrets.TG_CHAT_ID }}
+          VURL: ${{ inputs.video_url }}
+          CAP: ${{ inputs.caption }}
+        run: |
+          IP=$(curl -sS "https://dns.google/resolve?name=api.telegram.org&type=A" | jq -r '.Answer[0].data')
+          echo "api.telegram.org -> $IP"
+          KEYBOARD=$(jq -nc '{
+            inline_keyboard: [
+              ([range(1; 6)  | {text: ("قسمت \(.)"), callback_data: ("ep:\(.)")}]),
+              ([range(6; 11) | {text: ("قسمت \(.)"), callback_data: ("ep:\(.)")}]),
+              [{text: "🔒 قسمت ۱۱+", callback_data: "locked"},
+               {text: "💰 خرید سریال — ۵۰ هزار تومان", callback_data: "buy"}]
+            ]
+          }')
+          PAYLOAD=$(jq -n --arg chat "$CHAT" --arg vurl "$VURL" --arg cap "$CAP" --argjson kb "$KEYBOARD" \
+            '{chat_id: $chat, video: $vurl, caption: $cap, parse_mode: "HTML",
+              supports_streaming: true, reply_markup: $kb}')
+          curl -sS --max-time 120 --resolve "api.telegram.org:443:$IP" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "https://api.telegram.org/bot$BOT/sendVideo" | tee result.json
+          jq -e '.ok' result.json > /dev/null && echo "SENT-OK (inline keyboard attached)" || (cat result.json; exit 1)

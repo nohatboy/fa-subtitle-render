@@ -1,0 +1,83 @@
+name: drama-batch
+on:
+  workflow_dispatch:
+    inputs:
+      drama_id:
+        description: 'TikTok shortdrama series ID'
+        required: true
+        default: '7650448448873042952'
+      ep_start:
+        description: 'first episode number'
+        required: true
+        default: '1'
+      ep_end:
+        description: 'last episode number'
+        required: true
+        default: '1'
+      series_title:
+        description: 'series title (row key in D1)'
+        required: true
+        default: 'My Cowboy Billionaire Husband'
+      price:
+        description: 'price in Toman'
+        required: true
+        default: '59000'
+      free_range:
+        description: 'free episode range (1..N)'
+        required: true
+        default: '10'
+      channel:
+        description: 'seed target chat (@channel or numeric chat_id)'
+        required: true
+        default: '@seryal_hoshmasnoyi'
+
+permissions:
+  contents: read
+
+jobs:
+  batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fontconfig
+          mkdir -p ~/.fonts && cp fonts/*.ttf ~/.fonts/ && fc-cache -f > /dev/null
+          ffmpeg -version | head -1
+
+      - name: Run batch pipeline
+        env:
+          API_URL: ${{ secrets.TTK_API_URL }}
+          API_COOKIE: ${{ secrets.TTK_API_COOKIE }}
+          CDN_UA: ${{ secrets.TTK_CDN_UA }}
+          CDN_COOKIE: ${{ secrets.TTK_CDN_COOKIE }}
+          DG_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+          TRANSLATE_SYSTEM: ${{ secrets.TTK_TRANSLATE_SYSTEM }}
+          ZERNIO_KEY: ${{ secrets.ZERNIO_API_KEY }}
+          BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN_PANEL }}
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DB_ID: ${{ secrets.SHOP_D1_ID }}
+        run: |
+          python3 scripts/batch.py \
+            --drama "${{ inputs.drama_id }}" \
+            --ep-start "${{ inputs.ep_start }}" \
+            --ep-end "${{ inputs.ep_end }}" \
+            --series-title "${{ inputs.series_title }}" \
+            --price "${{ inputs.price }}" \
+            --free-range "${{ inputs.free_range }}" \
+            --channel "${{ inputs.channel }}" \
+            --api-url "$API_URL" \
+            --api-cookie "$API_COOKIE" \
+            --cdn-ua "$CDN_UA" \
+            --cdn-cookie "$CDN_COOKIE" \
+            --dg-key "$DG_KEY" \
+            --translate-system "$TRANSLATE_SYSTEM" \
+            --zernio-key "$ZERNIO_KEY" \
+            --bot-token "$BOT_TOKEN" \
+            --cf-token "$CF_TOKEN" \
+            --cf-account "$CF_ACCOUNT" \
+            --db-id "$DB_ID"
